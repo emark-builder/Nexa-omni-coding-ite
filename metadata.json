@@ -1,0 +1,6 @@
+{
+  "name": "Nexa Omni Coding Site",
+  "description": "Code Your Future. Offline-first Android coding studio with 8 languages, live preview, local device storage, AI code review, GitHub sync, ZIP import/export, and Android APK packaging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

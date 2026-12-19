@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="nexa_exports"
+        path="nexa_exports/" />
+    <files-path
+        name="nexa_apks"
+        path="nexa_apks/" />
+    <cache-path
+        name="nexa_cache"
+        path="." />
+</paths>
