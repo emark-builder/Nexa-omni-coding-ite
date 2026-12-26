@@ -12,6 +12,8 @@ import com.example.data.model.ProjectEntity
 import com.example.data.model.ProjectNodeEntity
 import com.example.services.AiReviewMode
 import com.example.services.CodeFormatter
+import com.example.services.CodeSensorReport
+import com.example.services.CodingSensorEngine
 import com.example.services.LocalCodeAnalyzer
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -65,7 +67,22 @@ class EditorViewModel(
     private val _buffers = MutableStateFlow<Map<String, String>>(emptyMap())
     val buffers: StateFlow<Map<String, String>> = _buffers.asStateFlow()
 
+    // Direct-to-coding scratch buffer used whenever no file is selected/created yet
+    private val _scratchBuffer = MutableStateFlow("")
+    val scratchBuffer: StateFlow<String> = _scratchBuffer.asStateFlow()
+
+    // Auto-detect & manual language override for direct-to-coding & Coding Sensor
+    private val _autoDetectEnabled = MutableStateFlow(true)
+    val autoDetectEnabled: StateFlow<Boolean> = _autoDetectEnabled.asStateFlow()
+
+    private val _manualLanguage = MutableStateFlow<ProgrammingLanguage?>(null)
+    val manualLanguage: StateFlow<ProgrammingLanguage?> = _manualLanguage.asStateFlow()
+
+    private val _sensorReport = MutableStateFlow(CodeSensorReport.EMPTY)
+    val sensorReport: StateFlow<CodeSensorReport> = _sensorReport.asStateFlow()
+
     private val histories = mutableMapOf<String, FileHistory>()
+    private val scratchHistory = FileHistory()
 
     private val _saveStatus = MutableStateFlow(SaveStatus.SAVED)
     val saveStatus: StateFlow<SaveStatus> = _saveStatus.asStateFlow()
@@ -92,11 +109,26 @@ class EditorViewModel(
     val previewTrigger: StateFlow<Int> = _previewTrigger.asStateFlow()
 
     private var autoSaveJob: Job? = null
+    private var sensorJob: Job? = null
+    private var materializeJob: Job? = null
+    private var isMaterializing = false
     private var logCounter = 0L
 
     init {
         viewModelScope.launch {
             container.repository.markOpened(projectId)
+            val initialProject = container.repository.observeProject(projectId).first()
+            val initialNodes = container.repository.observeNodes(projectId).first()
+            val firstFile = initialNodes.firstOrNull { !it.isDirectory }
+            if (firstFile != null) {
+                openFile(firstFile)
+            } else if (initialProject != null && initialProject.languages.size == 1) {
+                // Keep auto-detect active if 0 or multiple languages are tagged;
+                // if user explicitly picked a single language, still allow auto-detect toggle.
+                _autoDetectEnabled.value = true
+                _manualLanguage.value = null
+            }
+            updateSensor(getActiveBuffer(), forceImmediate = true)
         }
     }
 
@@ -111,6 +143,11 @@ class EditorViewModel(
             _buffers.value = currentBuffers + (node.id to node.content)
         }
         _activeFileId.value = node.id
+        _manualLanguage.value = null
+        val fileLang = ProgrammingLanguage.fromFileName(node.name)
+        _autoDetectEnabled.value = fileLang == null
+        val text = _buffers.value[node.id] ?: node.content
+        updateSensor(text, forceImmediate = true)
         runLocalDiagnostics()
     }
 
@@ -120,12 +157,177 @@ class EditorViewModel(
         _openTabIds.value = updatedTabs
         if (_activeFileId.value == nodeId) {
             _activeFileId.value = updatedTabs.lastOrNull()
+            if (_activeFileId.value == null) {
+                _autoDetectEnabled.value = true
+                _manualLanguage.value = null
+            }
+            updateSensor(getActiveBuffer(), forceImmediate = true)
         }
     }
 
     fun getActiveBuffer(): String {
-        val id = _activeFileId.value ?: return ""
+        val id = _activeFileId.value ?: return _scratchBuffer.value
         return _buffers.value[id] ?: nodes.value.firstOrNull { it.id == id }?.content.orEmpty()
+    }
+
+    fun switchLanguage(language: ProgrammingLanguage?) {
+        if (language == null) {
+            _autoDetectEnabled.value = true
+            _manualLanguage.value = null
+        } else {
+            _autoDetectEnabled.value = false
+            _manualLanguage.value = language
+        }
+        updateSensor(getActiveBuffer(), forceImmediate = true)
+    }
+
+    fun rescanSensor() {
+        updateSensor(getActiveBuffer(), forceImmediate = true)
+    }
+
+    private fun updateSensor(source: String, forceImmediate: Boolean = false) {
+        sensorJob?.cancel()
+        val fileName = nodes.value.firstOrNull { it.id == _activeFileId.value }?.name.orEmpty()
+        val manual = _manualLanguage.value
+        val autoEnabled = _autoDetectEnabled.value
+
+        if (forceImmediate) {
+            val report = CodingSensorEngine.analyze(
+                source = source,
+                manualLanguage = manual,
+                fileName = fileName,
+                autoDetectEnabled = autoEnabled
+            )
+            _sensorReport.value = report
+            _diagnostics.value = report.diagnostics
+            return
+        }
+
+        sensorJob = viewModelScope.launch {
+            delay(120L)
+            val report = CodingSensorEngine.analyze(
+                source = source,
+                manualLanguage = _manualLanguage.value,
+                fileName = nodes.value.firstOrNull { it.id == _activeFileId.value }?.name.orEmpty(),
+                autoDetectEnabled = _autoDetectEnabled.value
+            )
+            _sensorReport.value = report
+            _diagnostics.value = report.diagnostics
+        }
+    }
+
+    fun onEditorTextChanged(newText: String, autoSaveEnabled: Boolean) {
+        val activeId = _activeFileId.value
+        if (activeId != null) {
+            onBufferChanged(activeId, newText, autoSaveEnabled)
+            return
+        }
+
+        val oldText = _scratchBuffer.value
+        if (oldText == newText) return
+
+        if (scratchHistory.undoStack.size >= 80) scratchHistory.undoStack.removeFirst()
+        scratchHistory.undoStack.addLast(oldText)
+        scratchHistory.redoStack.clear()
+
+        _scratchBuffer.value = newText
+        _saveStatus.value = if (newText.isBlank()) SaveStatus.SAVED else SaveStatus.UNSAVED
+
+        // Run sensor immediately on large deltas (like paste) or debounced while typing
+        val looksLikePaste = (newText.length - oldText.length) > 10
+        updateSensor(newText, forceImmediate = looksLikePaste)
+
+        materializeJob?.cancel()
+        if (autoSaveEnabled && newText.isNotBlank()) {
+            materializeJob = viewModelScope.launch {
+                delay(850L)
+                materializeScratchFile(silent = true)
+            }
+        }
+    }
+
+    fun pasteText(pasted: String, autoSaveEnabled: Boolean) {
+        if (pasted.isEmpty()) return
+        val current = getActiveBuffer()
+        val combined = if (current.isEmpty()) pasted else "$current\n$pasted"
+        onEditorTextChanged(combined, autoSaveEnabled)
+        updateSensor(combined, forceImmediate = true)
+        val report = _sensorReport.value
+        val detected = report.detectedCandidate
+        viewModelScope.launch {
+            if (_autoDetectEnabled.value && detected != null) {
+                _messages.emit("Pasted — detected ${detected.language.displayName} (${detected.confidencePercent}%)")
+            } else {
+                _messages.emit("Pasted into editor.")
+            }
+        }
+    }
+
+    private suspend fun materializeScratchFile(silent: Boolean): ProjectNodeEntity? {
+        if (isMaterializing) return null
+        val content = _scratchBuffer.value
+        if (content.isBlank()) return null
+
+        isMaterializing = true
+        return try {
+            _saveStatus.value = SaveStatus.SAVING
+            val report = CodingSensorEngine.analyze(
+                source = content,
+                manualLanguage = _manualLanguage.value,
+                fileName = "",
+                autoDetectEnabled = _autoDetectEnabled.value
+            )
+            _sensorReport.value = report
+            _diagnostics.value = report.diagnostics
+
+            val effectiveLang = report.effectiveLanguage
+            val baseFileName = CodingSensorEngine.defaultFileNameFor(effectiveLang)
+            val existingPaths = nodes.value.map { it.relativePath.lowercase() }.toSet()
+            val uniquePath = generateUniqueFileName(baseFileName, existingPaths)
+
+            var createdNode: ProjectNodeEntity? = null
+            container.repository.createFile(projectId, uniquePath, initialContent = content)
+                .onSuccess { node ->
+                    createdNode = node
+                    _buffers.value = _buffers.value + (node.id to content)
+                    histories[node.id] = FileHistory(
+                        undoStack = ArrayDeque(scratchHistory.undoStack),
+                        redoStack = ArrayDeque(scratchHistory.redoStack)
+                    )
+                    scratchHistory.undoStack.clear()
+                    scratchHistory.redoStack.clear()
+
+                    _openTabIds.value = (_openTabIds.value + node.id).distinct()
+                    _activeFileId.value = node.id
+                    _scratchBuffer.value = ""
+                    _saveStatus.value = SaveStatus.SAVED
+                    if (!silent) {
+                        val langLabel = effectiveLang?.displayName ?: "text"
+                        _messages.emit("Saved as ${node.name} ($langLabel)")
+                    }
+                }
+                .onFailure { err ->
+                    _saveStatus.value = SaveStatus.UNSAVED
+                    if (!silent) {
+                        _messages.emit(err.localizedMessage ?: "Failed to save file locally.")
+                    }
+                }
+            createdNode
+        } finally {
+            isMaterializing = false
+        }
+    }
+
+    private fun generateUniqueFileName(baseName: String, existingLower: Set<String>): String {
+        if (baseName.lowercase() !in existingLower) return baseName
+        val dot = baseName.lastIndexOf('.')
+        val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+        val ext = if (dot > 0) baseName.substring(dot) else ""
+        var counter = 2
+        while ("$stem$counter$ext".lowercase() in existingLower) {
+            counter++
+        }
+        return "$stem$counter$ext"
     }
 
     fun onBufferChanged(nodeId: String, newText: String, autoSaveEnabled: Boolean) {
@@ -140,6 +342,9 @@ class EditorViewModel(
         _buffers.value = _buffers.value + (nodeId to newText)
         _saveStatus.value = SaveStatus.UNSAVED
 
+        val looksLikePaste = (newText.length - oldText.length) > 10
+        updateSensor(newText, forceImmediate = looksLikePaste)
+
         autoSaveJob?.cancel()
         if (autoSaveEnabled) {
             autoSaveJob = viewModelScope.launch {
@@ -153,6 +358,11 @@ class EditorViewModel(
 
     fun saveAllOpenFiles() {
         viewModelScope.launch {
+            materializeJob?.cancel()
+            if (_activeFileId.value == null && _scratchBuffer.value.isNotBlank()) {
+                materializeScratchFile(silent = false)
+                return@launch
+            }
             _saveStatus.value = SaveStatus.SAVING
             _buffers.value.forEach { (id, text) ->
                 container.repository.saveFileContent(id, text)
@@ -171,7 +381,16 @@ class EditorViewModel(
     }
 
     fun undo() {
-        val id = _activeFileId.value ?: return
+        val id = _activeFileId.value
+        if (id == null) {
+            if (scratchHistory.undoStack.isEmpty()) return
+            val current = _scratchBuffer.value
+            val prev = scratchHistory.undoStack.removeLast()
+            scratchHistory.redoStack.addLast(current)
+            _scratchBuffer.value = prev
+            updateSensor(prev, forceImmediate = true)
+            return
+        }
         val history = histories[id] ?: return
         if (history.undoStack.isEmpty()) return
         val current = _buffers.value[id].orEmpty()
@@ -179,11 +398,21 @@ class EditorViewModel(
         history.redoStack.addLast(current)
         _buffers.value = _buffers.value + (id to prev)
         _saveStatus.value = SaveStatus.UNSAVED
+        updateSensor(prev, forceImmediate = true)
         saveFileImmediately(id)
     }
 
     fun redo() {
-        val id = _activeFileId.value ?: return
+        val id = _activeFileId.value
+        if (id == null) {
+            if (scratchHistory.redoStack.isEmpty()) return
+            val current = _scratchBuffer.value
+            val next = scratchHistory.redoStack.removeLast()
+            scratchHistory.undoStack.addLast(current)
+            _scratchBuffer.value = next
+            updateSensor(next, forceImmediate = true)
+            return
+        }
         val history = histories[id] ?: return
         if (history.redoStack.isEmpty()) return
         val current = _buffers.value[id].orEmpty()
@@ -191,39 +420,44 @@ class EditorViewModel(
         history.undoStack.addLast(current)
         _buffers.value = _buffers.value + (id to next)
         _saveStatus.value = SaveStatus.UNSAVED
+        updateSensor(next, forceImmediate = true)
         saveFileImmediately(id)
     }
 
     fun formatActiveFile(tabSize: Int) {
-        val id = _activeFileId.value ?: return
-        val node = nodes.value.firstOrNull { it.id == id } ?: return
-        val lang = ProgrammingLanguage.fromFileName(node.name)
+        val id = _activeFileId.value
+        val lang = _sensorReport.value.effectiveLanguage
+            ?: nodes.value.firstOrNull { it.id == id }?.let { ProgrammingLanguage.fromFileName(it.name) }
         val formatted = CodeFormatter.format(getActiveBuffer(), lang, tabSize)
-        onBufferChanged(id, formatted, autoSaveEnabled = true)
-        saveFileImmediately(id)
-        viewModelScope.launch { _messages.emit("Formatted ${node.name}.") }
+        if (id == null) {
+            onEditorTextChanged(formatted, autoSaveEnabled = true)
+            viewModelScope.launch { _messages.emit("Formatted code.") }
+        } else {
+            val nodeName = nodes.value.firstOrNull { it.id == id }?.name ?: "file"
+            onBufferChanged(id, formatted, autoSaveEnabled = true)
+            saveFileImmediately(id)
+            viewModelScope.launch { _messages.emit("Formatted $nodeName.") }
+        }
     }
 
     fun replaceNext(query: String, replacement: String, caseSensitive: Boolean): Boolean {
         if (query.isEmpty()) return false
-        val id = _activeFileId.value ?: return false
         val current = getActiveBuffer()
         val idx = current.indexOf(query, ignoreCase = !caseSensitive)
         if (idx < 0) return false
         val updated = current.replaceRange(idx, idx + query.length, replacement)
-        onBufferChanged(id, updated, autoSaveEnabled = true)
+        onEditorTextChanged(updated, autoSaveEnabled = true)
         return true
     }
 
     fun replaceAll(query: String, replacement: String, caseSensitive: Boolean): Int {
         if (query.isEmpty()) return 0
-        val id = _activeFileId.value ?: return 0
         val current = getActiveBuffer()
         val regex = Regex(Regex.escape(query), if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE))
         val count = regex.findAll(current).count()
         if (count == 0) return 0
         val updated = regex.replace(current, Regex.escapeReplacement(replacement))
-        onBufferChanged(id, updated, autoSaveEnabled = true)
+        onEditorTextChanged(updated, autoSaveEnabled = true)
         return count
     }
 
@@ -256,7 +490,10 @@ class EditorViewModel(
     fun renameOrMoveNode(nodeId: String, newRelativePath: String) {
         viewModelScope.launch {
             container.repository.renameOrMoveNode(nodeId, newRelativePath)
-                .onSuccess { _messages.emit("Renamed/moved to '$newRelativePath'.") }
+                .onSuccess {
+                    _messages.emit("Renamed/moved to '$newRelativePath'.")
+                    updateSensor(getActiveBuffer(), forceImmediate = true)
+                }
                 .onFailure { err -> _messages.emit(err.localizedMessage ?: "Rename failed.") }
         }
     }
@@ -283,7 +520,6 @@ class EditorViewModel(
     }
 
     fun exportActiveFileToUri(outputUri: Uri) {
-        val id = _activeFileId.value ?: return
         val content = getActiveBuffer()
         viewModelScope.launch {
             container.storage.exportSingleFileToUri(content, outputUri)
@@ -294,7 +530,10 @@ class EditorViewModel(
 
     fun exportProjectZip(outputUri: Uri) {
         viewModelScope.launch {
-            // Ensure unsaved edits are flushed first
+            materializeJob?.cancel()
+            if (_activeFileId.value == null && _scratchBuffer.value.isNotBlank()) {
+                materializeScratchFile(silent = true)
+            }
             _buffers.value.forEach { (id, text) ->
                 container.repository.saveFileContent(id, text)
             }
@@ -306,6 +545,10 @@ class EditorViewModel(
 
     fun triggerPreviewRefresh() {
         viewModelScope.launch {
+            materializeJob?.cancel()
+            if (_activeFileId.value == null && _scratchBuffer.value.isNotBlank()) {
+                materializeScratchFile(silent = true)
+            }
             _buffers.value.forEach { (id, text) ->
                 container.repository.saveFileContent(id, text)
             }
@@ -330,36 +573,30 @@ class EditorViewModel(
         _consoleLogs.value = emptyList()
     }
 
-    // Offline local static diagnostics
+    // Offline local static diagnostics (synchronized with Coding Sensor)
     fun runLocalDiagnostics() {
-        val id = _activeFileId.value ?: return
-        val node = nodes.value.firstOrNull { it.id == id } ?: return
-        val lang = ProgrammingLanguage.fromFileName(node.name)
-        _diagnostics.value = LocalCodeAnalyzer.analyze(getActiveBuffer(), lang, node.name)
+        updateSensor(getActiveBuffer(), forceImmediate = true)
     }
 
     // Online AI code review (Firebase AI Logic)
     fun runAiReview(mode: AiReviewMode, isOnline: Boolean) {
-        val id = _activeFileId.value
-        val node = nodes.value.firstOrNull { it.id == id }
-        if (node == null) {
-            _aiState.value = AiReviewUiState.Error("Open a file first to run AI code review.")
-            return
-        }
         val code = getActiveBuffer()
         if (code.isBlank()) {
-            _aiState.value = AiReviewUiState.Error("This file is empty. Write some code before running AI review.")
+            _aiState.value = AiReviewUiState.Error("Write or paste some code first before running AI review.")
             return
         }
         if (!isOnline) {
-            _aiState.value = AiReviewUiState.Error("You are currently offline. AI code review requires an internet connection. Offline static diagnostics remain available.")
+            _aiState.value = AiReviewUiState.Error("You are currently offline. AI code review requires an internet connection. The live Coding Sensor remains available offline.")
             return
         }
-        val lang = ProgrammingLanguage.fromFileName(node.name)
+        val activeNode = nodes.value.firstOrNull { it.id == _activeFileId.value }
+        val lang = _sensorReport.value.effectiveLanguage
+            ?: activeNode?.let { ProgrammingLanguage.fromFileName(it.name) }
+        val fileName = activeNode?.name ?: CodingSensorEngine.defaultFileNameFor(lang)
         viewModelScope.launch {
             _aiState.value = AiReviewUiState.Loading
             val result = container.aiReviewService.streamReview(
-                fileName = node.name,
+                fileName = fileName,
                 language = lang,
                 sourceCode = code,
                 mode = mode,
@@ -379,9 +616,24 @@ class EditorViewModel(
 
     // Remote code execution for Python/Java/C++/PHP/C# (and optional JS)
     fun executeActiveFile(stdin: String, isOnline: Boolean) {
-        val id = _activeFileId.value ?: return
-        val node = nodes.value.firstOrNull { it.id == id } ?: return
-        val lang = ProgrammingLanguage.fromFileName(node.name)
+        val code = getActiveBuffer()
+        if (code.isBlank()) {
+            _executionResult.value = ExecutionResult(
+                success = false,
+                runtimeName = "Empty Buffer",
+                stdout = "",
+                stderr = "",
+                exitCode = null,
+                durationMs = 0L,
+                errorMessage = "Type or paste some code in the editor first to run it."
+            )
+            return
+        }
+        val activeNode = nodes.value.firstOrNull { it.id == _activeFileId.value }
+        val lang = _sensorReport.value.effectiveLanguage
+            ?: activeNode?.let { ProgrammingLanguage.fromFileName(it.name) }
+        val fileName = activeNode?.name ?: CodingSensorEngine.defaultFileNameFor(lang)
+
         if (lang == null) {
             _executionResult.value = ExecutionResult(
                 success = false,
@@ -390,7 +642,7 @@ class EditorViewModel(
                 stderr = "",
                 exitCode = null,
                 durationMs = 0L,
-                errorMessage = "Unrecognized file extension for '${node.name}'. Supported: html, css, js, py, java, cpp, php, cs."
+                errorMessage = "Could not detect the language yet. Pick one from the language bar above (html, css, js, py, java, cpp, php, cs)."
             )
             return
         }
@@ -416,14 +668,17 @@ class EditorViewModel(
             return
         }
 
-        val code = getActiveBuffer()
         viewModelScope.launch {
+            materializeJob?.cancel()
+            if (_activeFileId.value == null && _scratchBuffer.value.isNotBlank()) {
+                materializeScratchFile(silent = true)
+            }
             _isExecuting.value = true
             val settings = container.settingsStore.settingsFlow.first()
             val result = container.executionService.executeRemote(
                 endpointUrl = settings.executionApiUrl,
                 language = lang,
-                fileName = node.name,
+                fileName = fileName,
                 sourceCode = code,
                 stdin = stdin
             )
@@ -432,9 +687,29 @@ class EditorViewModel(
         }
     }
 
-    fun getPreviewNodesWithLiveBuffers(): List<ProjectNodeEntity> =
-        nodes.value.map { node ->
+    fun getPreviewNodesWithLiveBuffers(): List<ProjectNodeEntity> {
+        val liveList = nodes.value.map { node ->
             val live = _buffers.value[node.id]
             if (live != null) node.copy(content = live) else node
         }
+        val scratch = _scratchBuffer.value
+        return if (_activeFileId.value == null && scratch.isNotBlank()) {
+            val lang = _sensorReport.value.effectiveLanguage
+            val syntheticName = CodingSensorEngine.defaultFileNameFor(
+                if (lang == ProgrammingLanguage.HTML || lang == ProgrammingLanguage.CSS || lang == ProgrammingLanguage.JAVASCRIPT) lang else ProgrammingLanguage.HTML
+            )
+            liveList + ProjectNodeEntity(
+                id = "scratch_preview",
+                projectId = projectId,
+                relativePath = syntheticName,
+                name = syntheticName,
+                parentPath = "",
+                isDirectory = false,
+                content = scratch,
+                sizeBytes = scratch.toByteArray().size.toLong()
+            )
+        } else {
+            liveList
+        }
+    }
 }

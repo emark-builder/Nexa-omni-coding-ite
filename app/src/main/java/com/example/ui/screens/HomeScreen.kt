@@ -75,6 +75,7 @@ fun HomeScreen(
     storageStats: StorageStats,
     isOnline: Boolean,
     onCreateProject: () -> Unit,
+    onQuickCode: () -> Unit,
     onOpenProjects: () -> Unit,
     onOpenProject: (String) -> Unit,
     onOpenApkBuilder: () -> Unit,
@@ -83,7 +84,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val features = listOf(
-        StudioFeature("8 Languages", "Pick up to 3 per project", Icons.Outlined.Code, NexaCyan),
+        StudioFeature("8 Languages", "Auto-detect or pick up to 3", Icons.Outlined.Code, NexaCyan),
         StudioFeature("Offline Storage", "Private device file tree", Icons.Outlined.CloudOff, Color(0xFF10B981)),
         StudioFeature("Live Preview", "Sandboxed WebView runtime", Icons.Outlined.PlayCircleOutline, Color(0xFFF59E0B)),
         StudioFeature("AI Code Review", "Online diagnostics & fixes", Icons.Outlined.AutoAwesome, NexaIndigo),
@@ -200,7 +201,7 @@ fun HomeScreen(
                             )
                         )
                         Text(
-                            text = "Every project starts clean with empty files stored privately on your Android device. No cloud database required.",
+                            text = "Jump straight into coding or paste code — the live Coding Sensor auto-detects your language with zero file setup.",
                             style = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFFCBD5E1))
                         )
                         Spacer(modifier = Modifier.height(4.dp))
@@ -209,16 +210,26 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
-                                onClick = onCreateProject,
+                                onClick = onQuickCode,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = NexaCyan,
                                     contentColor = Color(0xFF042F3A)
                                 ),
+                                modifier = Modifier.testTag("home_quick_code_button")
+                            ) {
+                                Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Quick Code", fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onCreateProject,
+                                border = BorderStroke(1.dp, NexaCyan.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFF1F5F9)),
                                 modifier = Modifier.testTag("home_create_project_button")
                             ) {
                                 Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Create New Project", fontWeight = FontWeight.Bold)
+                                Text("New Project")
                             }
                             OutlinedButton(
                                 onClick = onOpenProjects,
@@ -228,7 +239,7 @@ fun HomeScreen(
                             ) {
                                 Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Open Projects")
+                                Text("Projects")
                             }
                         }
                     }
@@ -260,12 +271,12 @@ fun HomeScreen(
                 item {
                     EmptyWorkspaceCard(
                         title = "Your workspace is clean",
-                        subtitle = "No sample or demo projects are included. Create a new project to start writing with empty files.",
+                        subtitle = "No sample or demo projects are included. Tap Quick Code to jump right in and start typing or pasting — language auto-detects automatically.",
                         action = {
-                            Button(onClick = onCreateProject) {
-                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Button(onClick = onQuickCode) {
+                                Icon(Icons.Outlined.Code, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Create Your First Project")
+                                Text("Start Coding Now")
                             }
                         }
                     )

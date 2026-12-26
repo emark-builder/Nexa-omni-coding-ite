@@ -59,8 +59,6 @@ fun CreateProjectDialog(
     var selectedLanguages by remember { mutableStateOf<List<ProgrammingLanguage>>(emptyList()) }
     var showLimitWarning by remember { mutableStateOf(false) }
 
-    val canSubmit = projectName.trim().isNotEmpty()
-
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -93,24 +91,24 @@ fun CreateProjectDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Select languages",
+                        text = "Languages (optional)",
                         style = MaterialTheme.typography.titleSmall
                     )
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (selectedLanguages.size == ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        color = when {
+                            selectedLanguages.isEmpty() -> MaterialTheme.colorScheme.secondaryContainer
+                            selectedLanguages.size == ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT -> MaterialTheme.colorScheme.primaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
                         }
                     ) {
                         Text(
-                            text = "${selectedLanguages.size} / ${ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT} selected",
+                            text = if (selectedLanguages.isEmpty()) "Auto-detect" else "${selectedLanguages.size} / ${ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT} selected",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (selectedLanguages.size == ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                            color = when {
+                                selectedLanguages.isEmpty() -> MaterialTheme.colorScheme.onSecondaryContainer
+                                selectedLanguages.size == ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT -> MaterialTheme.colorScheme.onPrimaryContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -118,7 +116,7 @@ fun CreateProjectDialog(
                 }
 
                 Text(
-                    text = "Choose any combination of up to 3 languages from the 8 supported options. No languages are preselected and every new project starts empty with zero example code.",
+                    text = "Pick up to 3 languages to pin in the editor bar, or skip and let the Coding Sensor automatically detect whatever language you type or paste. No file setup required and zero example code.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -211,11 +209,13 @@ fun CreateProjectDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(projectName.trim(), selectedLanguages) },
-                enabled = canSubmit,
+                onClick = {
+                    val finalName = projectName.trim().ifBlank { "Untitled Project" }
+                    onCreate(finalName, selectedLanguages)
+                },
                 modifier = Modifier.testTag("confirm_create_project_button")
             ) {
-                Text("Create Project")
+                Text(if (selectedLanguages.isEmpty()) "Code (Auto-Detect)" else "Start Coding")
             }
         },
         dismissButton = {

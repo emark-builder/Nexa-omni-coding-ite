@@ -191,6 +191,11 @@ fun NexaStudioApp(
                                 storageStats = storageStats,
                                 isOnline = isOnline,
                                 onCreateProject = { showCreateProjectDialog = true },
+                                onQuickCode = {
+                                    mainViewModel.createProject("Quick Workspace", emptyList()) { newId ->
+                                        navController.navigate(NexaRoutes.editorRoute(newId))
+                                    }
+                                },
                                 onOpenProjects = { navigateTop(NexaRoutes.PROJECTS) },
                                 onOpenProject = { id -> navController.navigate(NexaRoutes.editorRoute(id)) },
                                 onOpenApkBuilder = { navigateTop(NexaRoutes.APK_BUILDER) },

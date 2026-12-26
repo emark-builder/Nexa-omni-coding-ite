@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -34,17 +35,19 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -80,6 +84,7 @@ import com.example.core.StudioSettings
 import com.example.data.model.ProgrammingLanguage
 import com.example.data.model.ProjectNodeEntity
 import com.example.services.CodeFormatter
+import com.example.services.CodeSensorReport
 import com.example.services.SyntaxHighlightVisualTransformation
 import com.example.ui.components.CreateNodeDialog
 import com.example.ui.components.DeleteConfirmDialog
@@ -93,6 +98,7 @@ import kotlinx.coroutines.launch
 
 private enum class EditorTab(val label: String) {
     CODE("Code"),
+    SENSOR("Sensor"),
     PREVIEW("Preview"),
     RUN("Run"),
     REVIEW("Review")
@@ -111,6 +117,10 @@ fun EditorScreen(
     val openTabIds by viewModel.openTabIds.collectAsStateWithLifecycle()
     val activeFileId by viewModel.activeFileId.collectAsStateWithLifecycle()
     val buffers by viewModel.buffers.collectAsStateWithLifecycle()
+    val scratchBuffer by viewModel.scratchBuffer.collectAsStateWithLifecycle()
+    val autoDetectEnabled by viewModel.autoDetectEnabled.collectAsStateWithLifecycle()
+    val manualLanguage by viewModel.manualLanguage.collectAsStateWithLifecycle()
+    val sensorReport by viewModel.sensorReport.collectAsStateWithLifecycle()
     val saveStatus by viewModel.saveStatus.collectAsStateWithLifecycle()
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
@@ -119,12 +129,14 @@ fun EditorScreen(
     val consoleLogs by viewModel.consoleLogs.collectAsStateWithLifecycle()
     val previewTrigger by viewModel.previewTrigger.collectAsStateWithLifecycle()
 
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var activeTab by remember { mutableStateOf(EditorTab.CODE) }
     var isPreviewFullscreen by remember { mutableStateOf(false) }
     var showFindReplace by remember { mutableStateOf(false) }
     var moreMenuOpen by remember { mutableStateOf(false) }
+    var allLanguagesMenuOpen by remember { mutableStateOf(false) }
 
     // File management dialogs
     var createNodeRequest by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // isDir to parentPath
@@ -154,8 +166,17 @@ fun EditorScreen(
     }
 
     val activeNode = nodes.firstOrNull { it.id == activeFileId }
-    val activeLang = activeNode?.let { ProgrammingLanguage.fromFileName(it.name) }
-    val activeBuffer = activeFileId?.let { buffers[it] } ?: activeNode?.content.orEmpty()
+    val activeLang = sensorReport.effectiveLanguage
+        ?: activeNode?.let { ProgrammingLanguage.fromFileName(it.name) }
+    val activeBuffer = activeFileId?.let { buffers[it] ?: activeNode?.content.orEmpty() } ?: scratchBuffer
+    val handlePasteFromClipboard: () -> Unit = {
+        val clip = clipboardManager.getText()?.text.orEmpty()
+        if (clip.isBlank()) {
+            onShowMessage("Clipboard is empty. Copy code first or start typing.")
+        } else {
+            viewModel.pasteText(clip, settings.autoSave)
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -307,13 +328,22 @@ fun EditorScreen(
                         onClick = {
                             activeTab = tab
                             if (tab == EditorTab.PREVIEW) viewModel.triggerPreviewRefresh()
-                            if (tab == EditorTab.REVIEW) viewModel.runLocalDiagnostics()
+                            if (tab == EditorTab.SENSOR || tab == EditorTab.REVIEW) viewModel.runLocalDiagnostics()
                         },
-                        text = { Text(tab.label, maxLines = 1) },
+                        text = {
+                            Text(
+                                text = tab.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 11.sp
+                            )
+                        },
                         icon = {
                             Icon(
                                 imageVector = when (tab) {
                                     EditorTab.CODE -> Icons.Outlined.Code
+                                    EditorTab.SENSOR -> Icons.Outlined.Sensors
                                     EditorTab.PREVIEW -> Icons.Outlined.PlayArrow
                                     EditorTab.RUN -> Icons.Outlined.Terminal
                                     EditorTab.REVIEW -> Icons.Outlined.AutoAwesome
@@ -321,7 +351,8 @@ fun EditorScreen(
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                        }
+                        },
+                        modifier = Modifier.testTag("editor_tab_${tab.name.lowercase()}")
                     )
                 }
             }
@@ -372,6 +403,89 @@ fun EditorScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
 
+                    // Language Quick-Switch & Auto-Detect Bar (no file creation needed!)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val detected = sensorReport.detectedCandidate
+                        val autoLabel = when {
+                            autoDetectEnabled && detected != null ->
+                                "Auto · ${detected.language.shortCode} ${detected.confidencePercent}%"
+                            autoDetectEnabled -> "Auto-Detect"
+                            else -> "Auto"
+                        }
+                        FilterChip(
+                            selected = autoDetectEnabled && manualLanguage == null,
+                            onClick = { viewModel.switchLanguage(null) },
+                            label = { Text(autoLabel, maxLines = 1) },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Sensors, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.testTag("editor_lang_auto_chip")
+                        )
+
+                        val quickLangs = project?.languages?.takeIf { it.isNotEmpty() }
+                            ?: listOf(
+                                ProgrammingLanguage.HTML,
+                                ProgrammingLanguage.JAVASCRIPT,
+                                ProgrammingLanguage.PYTHON
+                            )
+                        quickLangs.forEach { lang ->
+                            FilterChip(
+                                selected = !autoDetectEnabled && manualLanguage == lang,
+                                onClick = { viewModel.switchLanguage(lang) },
+                                label = { Text(lang.shortCode, maxLines = 1) },
+                                modifier = Modifier.testTag("editor_lang_${lang.id}_chip")
+                            )
+                        }
+
+                        Box {
+                            FilterChip(
+                                selected = !autoDetectEnabled && manualLanguage != null && manualLanguage !in quickLangs,
+                                onClick = { allLanguagesMenuOpen = true },
+                                label = {
+                                    val extra = if (!autoDetectEnabled && manualLanguage != null && manualLanguage !in quickLangs) {
+                                        manualLanguage?.shortCode ?: "All"
+                                    } else {
+                                        "All 8"
+                                    }
+                                    Text(extra, maxLines = 1)
+                                },
+                                modifier = Modifier.testTag("editor_lang_all_chip")
+                            )
+                            DropdownMenu(
+                                expanded = allLanguagesMenuOpen,
+                                onDismissRequest = { allLanguagesMenuOpen = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Auto-detect from code") },
+                                    leadingIcon = { Icon(Icons.Outlined.Sensors, null) },
+                                    onClick = {
+                                        allLanguagesMenuOpen = false
+                                        viewModel.switchLanguage(null)
+                                    }
+                                )
+                                HorizontalDivider()
+                                ProgrammingLanguage.entries.forEach { lang ->
+                                    DropdownMenuItem(
+                                        text = { Text("${lang.displayName} (.${lang.defaultExtension})") },
+                                        onClick = {
+                                            allLanguagesMenuOpen = false
+                                            viewModel.switchLanguage(lang)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                     if (showFindReplace) {
                         FindReplaceBar(
                             onReplaceNext = { q, r, cs ->
@@ -386,68 +500,88 @@ fun EditorScreen(
                         )
                     }
 
-                    if (activeNode == null) {
-                        // Clean Empty Editor Canvas
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(28.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    // Always-ready syntax-highlighted code canvas (zero blocking empty-file screen)
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        SyntaxCodeEditorArea(
+                            fileId = activeNode?.id ?: "scratch",
+                            content = activeBuffer,
+                            language = activeLang,
+                            settings = settings,
+                            sensorReport = sensorReport,
+                            autoDetectEnabled = autoDetectEnabled,
+                            onTextChanged = { updated ->
+                                viewModel.onEditorTextChanged(updated, settings.autoSave)
+                            },
+                            onUndo = viewModel::undo,
+                            onRedo = viewModel::redo,
+                            onFormat = { viewModel.formatActiveFile(settings.tabSize) },
+                            onPaste = handlePasteFromClipboard,
+                            onOpenSensor = { activeTab = EditorTab.SENSOR },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        // Subtle non-blocking hint + Paste pill when buffer is empty
+                        if (activeBuffer.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 12.dp, end = 12.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Code,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Text(
-                                    text = if (nodes.isEmpty()) "No files in this project yet" else "Select a file to edit",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = "Every file you create starts completely empty with no automatic starter code.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = { createNodeRequest = false to "" },
-                                        modifier = Modifier.testTag("editor_create_empty_file_button")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Type or paste — auto-detect on",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("editor_quick_paste_button")
+                                            .clickable { handlePasteFromClipboard() }
                                     ) {
-                                        Icon(Icons.Outlined.NoteAdd, null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("New Empty File")
-                                    }
-                                    if (nodes.isNotEmpty()) {
-                                        Button(onClick = { scope.launch { drawerState.open() } }) {
-                                            Text("Open Explorer")
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ContentPaste,
+                                                contentDescription = "Paste code from clipboard",
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "Paste",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        // Real Syntax-Highlighted Line-Numbered Editor
-                        SyntaxCodeEditorArea(
-                            fileId = activeNode.id,
-                            content = activeBuffer,
-                            language = activeLang,
-                            settings = settings,
-                            onTextChanged = { updated ->
-                                viewModel.onBufferChanged(activeNode.id, updated, settings.autoSave)
-                            },
-                            onUndo = viewModel::undo,
-                            onRedo = viewModel::redo,
-                            onFormat = { viewModel.formatActiveFile(settings.tabSize) },
-                            modifier = Modifier.weight(1f)
-                        )
                     }
+                }
+
+                EditorTab.SENSOR -> {
+                    CodingSensorPanel(
+                        report = sensorReport,
+                        autoDetectEnabled = autoDetectEnabled,
+                        manualLanguage = manualLanguage,
+                        activeFileName = activeNode?.name,
+                        onSelectLanguage = viewModel::switchLanguage,
+                        onRescan = viewModel::rescanSensor,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
 
                 EditorTab.PREVIEW -> {
@@ -562,10 +696,14 @@ private fun SyntaxCodeEditorArea(
     content: String,
     language: ProgrammingLanguage?,
     settings: StudioSettings,
+    sensorReport: CodeSensorReport,
+    autoDetectEnabled: Boolean,
     onTextChanged: (String) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onFormat: () -> Unit,
+    onPaste: () -> Unit,
+    onOpenSensor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val syntaxColors = LocalSyntaxColors.current
@@ -573,7 +711,7 @@ private fun SyntaxCodeEditorArea(
         mutableStateOf(TextFieldValue(text = content, selection = TextRange(content.length)))
     }
 
-    // Keep synced when undo / redo / format updates buffer externally
+    // Keep synced when undo / redo / format / paste updates buffer externally
     LaunchedEffect(content) {
         if (content != tfv.text) {
             val safeCursor = tfv.selection.end.coerceIn(0, content.length)
@@ -678,6 +816,13 @@ private fun SyntaxCodeEditorArea(
             )
         }
 
+        // Docked Live Coding Sensor Status Strip
+        CodingSensorStatusStrip(
+            report = sensorReport,
+            autoDetectEnabled = autoDetectEnabled,
+            onOpenSensor = onOpenSensor
+        )
+
         // Mobile Coding Keyboard Accessory Bar
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Surface(
@@ -699,6 +844,9 @@ private fun SyntaxCodeEditorArea(
                     "=" to "=", ";" to ";", ":" to ":", "\"" to "\"",
                     "'" to "'", "/" to "/", "$" to "$", "_" to "_"
                 )
+                IconButton(onClick = onPaste, modifier = Modifier.testTag("keyboard_paste_button")) {
+                    Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste code", modifier = Modifier.size(18.dp))
+                }
                 IconButton(onClick = onUndo) {
                     Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
                 }

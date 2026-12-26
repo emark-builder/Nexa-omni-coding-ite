@@ -224,16 +224,66 @@ class ApkBuildService(private val context: Context) {
         val permissionsXml = req.permissions.joinToString("\n") {
             "    <uses-permission android:name=\"${it.manifestName}\" />"
         }
+        val entryHtmlPath = nodes
+            .filter { !it.isDirectory }
+            .firstOrNull { it.relativePath.equals("index.html", ignoreCase = true) }
+            ?.relativePath
+            ?: nodes
+                .filter { !it.isDirectory }
+                .firstOrNull {
+                    it.relativePath.lowercase().endsWith(".html") ||
+                        it.relativePath.lowercase().endsWith(".htm")
+                }
+                ?.relativePath
+            ?: "index.html"
+        val iconAttrLine = if (iconPngBytes != null) "\n        android:icon=\"@mipmap/ic_launcher\"" else ""
+        val safeAppNameKt = escapeKotlin(req.appName)
+        val safeVersionKt = escapeKotlin(req.versionName)
+        val safeArtifactName = req.appName.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "app" }
+
+        putText(zos, "gradle.properties", """
+            org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+            android.useAndroidX=true
+            android.nonTransitiveRClass=true
+            kotlin.code.style=official
+        """.trimIndent())
+
+        putText(zos, "gradle/wrapper/gradle-wrapper.properties", """
+            distributionBase=GRADLE_USER_HOME
+            distributionPath=wrapper/dists
+            distributionUrl=https\://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+            networkTimeout=10000
+            validateDistributionUrl=true
+            zipStoreBase=GRADLE_USER_HOME
+            zipStorePath=wrapper/dists
+        """.trimIndent())
+
+        putText(zos, ".gitignore", """
+            .gradle/
+            build/
+            app/build/
+            local.properties
+            .idea/
+            *.jks
+            *.keystore
+        """.trimIndent())
 
         putText(zos, "settings.gradle.kts", """
             pluginManagement {
-                repositories { google(); mavenCentral(); gradlePluginPortal() }
+                repositories {
+                    google()
+                    mavenCentral()
+                    gradlePluginPortal()
+                }
             }
             dependencyResolutionManagement {
                 repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories { google(); mavenCentral() }
+                repositories {
+                    google()
+                    mavenCentral()
+                }
             }
-            rootProject.name = "${escapeXml(req.appName)}"
+            rootProject.name = "$safeAppNameKt"
             include(":app")
         """.trimIndent())
 
@@ -250,6 +300,10 @@ class ApkBuildService(private val context: Context) {
             put("webDir", "app/src/main/assets/www")
         }.toString(2))
 
+        putText(zos, "app/proguard-rules.pro", """
+            # Add project-specific ProGuard rules here.
+        """.trimIndent())
+
         putText(zos, "app/build.gradle.kts", """
             plugins {
                 id("com.android.application")
@@ -265,19 +319,25 @@ class ApkBuildService(private val context: Context) {
                     minSdk = 24
                     targetSdk = 35
                     versionCode = ${req.versionCode}
-                    versionName = "${req.versionName}"
+                    versionName = "$safeVersionKt"
                 }
 
                 buildTypes {
                     release {
                         isMinifyEnabled = false
+                        proguardFiles(
+                            getDefaultProguardFile("proguard-android-optimize.txt"),
+                            "proguard-rules.pro"
+                        )
                     }
                 }
                 compileOptions {
                     sourceCompatibility = JavaVersion.VERSION_17
                     targetCompatibility = JavaVersion.VERSION_17
                 }
-                kotlinOptions { jvmTarget = "17" }
+                kotlinOptions {
+                    jvmTarget = "17"
+                }
             }
 
             dependencies {
@@ -293,10 +353,9 @@ class ApkBuildService(private val context: Context) {
             $permissionsXml
                 <application
                     android:allowBackup="true"
-                    android:label="@string/app_name"
-                    ${if (iconPngBytes != null) "android:icon=\"@mipmap/ic_launcher\"" else ""}
+                    android:label="@string/app_name"$iconAttrLine
                     android:supportsRtl="true"
-                    android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
+                    android:theme="@style/Theme.NexaGeneratedApp">
                     <activity
                         android:name=".MainActivity"
                         android:exported="true"
@@ -316,19 +375,29 @@ class ApkBuildService(private val context: Context) {
             </resources>
         """.trimIndent())
 
+        putText(zos, "app/src/main/res/values/themes.xml", """
+            <resources>
+                <style name="Theme.NexaGeneratedApp" parent="Theme.AppCompat.DayNight.NoActionBar" />
+            </resources>
+        """.trimIndent())
+
         putText(zos, "app/src/main/java/$pkgPath/MainActivity.kt", """
             package ${req.packageId}
 
             import android.annotation.SuppressLint
             import android.os.Bundle
+            import android.webkit.RenderProcessGoneDetail
             import android.webkit.WebChromeClient
+            import android.webkit.WebResourceRequest
             import android.webkit.WebView
             import android.webkit.WebViewClient
+            import androidx.activity.OnBackPressedCallback
             import androidx.appcompat.app.AppCompatActivity
             import androidx.webkit.WebViewAssetLoader
 
             class MainActivity : AppCompatActivity() {
                 private lateinit var webView: WebView
+                private val startUrl = "https://appassets.androidplatform.net/assets/www/${entryHtmlPath.trimStart('/')}"
 
                 @SuppressLint("SetJavaScriptEnabled")
                 override fun onCreate(savedInstanceState: Bundle?) {
@@ -340,17 +409,25 @@ class ApkBuildService(private val context: Context) {
                     webView.settings.javaScriptEnabled = true
                     webView.settings.domStorageEnabled = true
                     webView.settings.allowFileAccess = false
+                    webView.settings.allowContentAccess = false
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(view: WebView, request: android.webkit.WebResourceRequest) =
+                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest) =
                             loader.shouldInterceptRequest(request.url)
+
+                        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                            recreate()
+                            return true
+                        }
                     }
                     setContentView(webView)
-                    webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
-                }
+                    webView.loadUrl(startUrl)
 
-                override fun onBackPressed() {
-                    if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+                    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                        override fun handleOnBackPressed() {
+                            if (webView.canGoBack()) webView.goBack() else finish()
+                        }
+                    })
                 }
             }
         """.trimIndent())
@@ -360,7 +437,7 @@ class ApkBuildService(private val context: Context) {
             on:
               workflow_dispatch:
               push:
-                branches: [ main ]
+                branches: [ main, master ]
             jobs:
               build:
                 runs-on: ubuntu-latest
@@ -370,15 +447,18 @@ class ApkBuildService(private val context: Context) {
                     with:
                       distribution: temurin
                       java-version: 17
+                  - uses: android-actions/setup-android@v3
+                  - name: Install Android SDK Platform 35
+                    run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
                   - uses: gradle/actions/setup-gradle@v4
                     with:
                       gradle-version: 8.10.2
                   - name: Build Debug APK
-                    run: gradle assembleDebug
+                    run: gradle assembleDebug --stacktrace
                   - name: Upload APK Artifact
                     uses: actions/upload-artifact@v4
                     with:
-                      name: ${req.appName.replace(Regex("[^a-zA-Z0-9_-]"), "_")}-apk
+                      name: $safeArtifactName-apk
                       path: app/build/outputs/apk/debug/app-debug.apk
         """.trimIndent())
 
@@ -417,6 +497,11 @@ class ApkBuildService(private val context: Context) {
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
         .replace("'", "&apos;")
+
+    private fun escapeKotlin(raw: String): String = raw
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("$", "\\$")
 
     private fun loadIconPngBytes(uri: Uri): ByteArray? = runCatching {
         context.applicationContext.contentResolver.openInputStream(uri)?.use { ins ->
