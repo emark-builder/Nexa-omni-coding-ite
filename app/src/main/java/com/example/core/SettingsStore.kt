@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.MotionPreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -22,6 +23,7 @@ enum class PreviewViewport(val label: String, val widthDp: Int?) {
 
 data class StudioSettings(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val motionPreference: MotionPreference = MotionPreference.SYSTEM,
     val editorFontSizeSp: Int = 14,
     val tabSize: Int = 2,
     val wordWrap: Boolean = false,
@@ -33,7 +35,12 @@ data class StudioSettings(
     val previewAutoOpenConsoleOnError: Boolean = true,
     val executionApiUrl: String = "https://emkc.org/api/v2/piston/execute",
     val apkBuildServerUrl: String = "",
-    val defaultPackagePrefix: String = "com.developer."
+    val defaultPackagePrefix: String = "com.developer.",
+    val lastProjectsSearch: String = "",
+    val lastProjectsFilterLangId: String? = null,
+    val lastEditorTabName: String = "CODE",
+    val explorerPinnedOpen: Boolean = true,
+    val recentCommandIds: List<String> = emptyList()
 )
 
 class SettingsStore(private val context: Context) {
@@ -44,6 +51,9 @@ class SettingsStore(private val context: Context) {
             themeMode = runCatching {
                 AppThemeMode.valueOf(prefs[KEY_THEME] ?: AppThemeMode.DARK.name)
             }.getOrDefault(AppThemeMode.DARK),
+            motionPreference = runCatching {
+                MotionPreference.valueOf(prefs[KEY_MOTION] ?: MotionPreference.SYSTEM.name)
+            }.getOrDefault(MotionPreference.SYSTEM),
             editorFontSizeSp = (prefs[KEY_FONT_SIZE] ?: 14).coerceIn(10, 24),
             tabSize = (prefs[KEY_TAB_SIZE] ?: 2).coerceIn(2, 8),
             wordWrap = prefs[KEY_WORD_WRAP] ?: false,
@@ -57,12 +67,25 @@ class SettingsStore(private val context: Context) {
             previewAutoOpenConsoleOnError = prefs[KEY_CONSOLE_AUTO] ?: true,
             executionApiUrl = prefs[KEY_EXECUTION_URL] ?: "https://emkc.org/api/v2/piston/execute",
             apkBuildServerUrl = prefs[KEY_APK_SERVER_URL] ?: "",
-            defaultPackagePrefix = prefs[KEY_PKG_PREFIX] ?: "com.developer."
+            defaultPackagePrefix = prefs[KEY_PKG_PREFIX] ?: "com.developer.",
+            lastProjectsSearch = prefs[KEY_PROJECTS_SEARCH] ?: "",
+            lastProjectsFilterLangId = prefs[KEY_PROJECTS_FILTER_LANG]?.takeIf { it.isNotBlank() },
+            lastEditorTabName = prefs[KEY_LAST_EDITOR_TAB] ?: "CODE",
+            explorerPinnedOpen = prefs[KEY_EXPLORER_PINNED] ?: true,
+            recentCommandIds = (prefs[KEY_RECENT_COMMANDS] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(8)
         )
     }
 
     suspend fun updateTheme(mode: AppThemeMode) {
         dataStore.edit { it[KEY_THEME] = mode.name }
+    }
+
+    suspend fun updateMotionPreference(pref: MotionPreference) {
+        dataStore.edit { it[KEY_MOTION] = pref.name }
     }
 
     suspend fun updateFontSize(sizeSp: Int) {
@@ -113,8 +136,35 @@ class SettingsStore(private val context: Context) {
         dataStore.edit { it[KEY_PKG_PREFIX] = prefix.trim() }
     }
 
+    suspend fun updateProjectsSearch(query: String) {
+        dataStore.edit { it[KEY_PROJECTS_SEARCH] = query }
+    }
+
+    suspend fun updateProjectsFilterLang(langId: String?) {
+        dataStore.edit { it[KEY_PROJECTS_FILTER_LANG] = langId.orEmpty() }
+    }
+
+    suspend fun updateLastEditorTab(tabName: String) {
+        dataStore.edit { it[KEY_LAST_EDITOR_TAB] = tabName }
+    }
+
+    suspend fun updateExplorerPinnedOpen(pinned: Boolean) {
+        dataStore.edit { it[KEY_EXPLORER_PINNED] = pinned }
+    }
+
+    suspend fun recordRecentCommand(commandId: String) {
+        dataStore.edit { prefs ->
+            val current = (prefs[KEY_RECENT_COMMANDS] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != commandId }
+            prefs[KEY_RECENT_COMMANDS] = (listOf(commandId) + current).take(8).joinToString(",")
+        }
+    }
+
     companion object {
         private val KEY_THEME = stringPreferencesKey("theme_mode")
+        private val KEY_MOTION = stringPreferencesKey("motion_preference")
         private val KEY_FONT_SIZE = intPreferencesKey("editor_font_size")
         private val KEY_TAB_SIZE = intPreferencesKey("editor_tab_size")
         private val KEY_WORD_WRAP = booleanPreferencesKey("editor_word_wrap")
@@ -127,5 +177,10 @@ class SettingsStore(private val context: Context) {
         private val KEY_EXECUTION_URL = stringPreferencesKey("execution_api_url")
         private val KEY_APK_SERVER_URL = stringPreferencesKey("apk_build_server_url")
         private val KEY_PKG_PREFIX = stringPreferencesKey("default_package_prefix")
+        private val KEY_PROJECTS_SEARCH = stringPreferencesKey("projects_last_search")
+        private val KEY_PROJECTS_FILTER_LANG = stringPreferencesKey("projects_last_filter_lang")
+        private val KEY_LAST_EDITOR_TAB = stringPreferencesKey("last_editor_tab")
+        private val KEY_EXPLORER_PINNED = booleanPreferencesKey("explorer_pinned_open")
+        private val KEY_RECENT_COMMANDS = stringPreferencesKey("recent_command_ids")
     }
 }

@@ -11,25 +11,25 @@ val NexaEmerald = Color(0xFF10B981)
 val NexaAmber = Color(0xFFF59E0B)
 val NexaRose = Color(0xFFF43F5E)
 
-// Dark Studio Surfaces
-val DarkBg = Color(0xFF090D16)
-val DarkSurface = Color(0xFF0F1623)
-val DarkSurfaceVariant = Color(0xFF161F30)
-val DarkSurfaceHigh = Color(0xFF1E293B)
-val DarkOutline = Color(0xFF273449)
-val DarkOutlineSubtle = Color(0xFF1C2638)
-val DarkTextPrimary = Color(0xFFF1F5F9)
-val DarkTextSecondary = Color(0xFF94A3B8)
+// Dark Studio Surfaces — calm, high-legibility obsidian hierarchy
+val DarkBg = Color(0xFF070B13)
+val DarkSurface = Color(0xFF0C121E)
+val DarkSurfaceVariant = Color(0xFF121A2A)
+val DarkSurfaceHigh = Color(0xFF1A2438)
+val DarkOutline = Color(0xFF2D3C54)
+val DarkOutlineSubtle = Color(0xFF1E293B)
+val DarkTextPrimary = Color(0xFFF3F6FA)
+val DarkTextSecondary = Color(0xFF9AA9BF)
 
-// Light Studio Surfaces
-val LightBg = Color(0xFFF8FAFC)
+// Light Studio Surfaces — crisp porcelain depth with high contrast
+val LightBg = Color(0xFFF5F7FA)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFF1F5F9)
+val LightSurfaceVariant = Color(0xFFEEF2F6)
 val LightSurfaceHigh = Color(0xFFE2E8F0)
-val LightOutline = Color(0xFFCBD5E1)
-val LightOutlineSubtle = Color(0xFFE2E8F0)
-val LightTextPrimary = Color(0xFF0F172A)
-val LightTextSecondary = Color(0xFF475569)
+val LightOutline = Color(0xFFB8C4D4)
+val LightOutlineSubtle = Color(0xFFDCE3EC)
+val LightTextPrimary = Color(0xFF0C1424)
+val LightTextSecondary = Color(0xFF455469)
 
 // Language Brand Colors
 val LangHtml = Color(0xFFF97316)

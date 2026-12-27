@@ -10,19 +10,36 @@ import com.example.data.model.ProgrammingLanguage
 import com.example.data.model.ProjectEntity
 import com.example.data.model.StorageStats
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.MotionPreference
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class StudioFeedbackEvent(
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null
+)
+
 class MainViewModel(private val container: StudioContainer) : ViewModel() {
 
-    val projects: StateFlow<List<ProjectEntity>> = container.repository.projects
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _pendingDeletedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val pendingDeleteJobs = mutableMapOf<String, Job>()
+
+    val projects: StateFlow<List<ProjectEntity>> = combine(
+        container.repository.projects,
+        _pendingDeletedIds
+    ) { all, hidden ->
+        if (hidden.isEmpty()) all else all.filterNot { it.id in hidden }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val settings: StateFlow<StudioSettings> = container.settingsStore.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioSettings())
@@ -33,8 +50,8 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
     private val _storageStats = MutableStateFlow(StorageStats())
     val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
 
-    private val _toastMessage = MutableSharedFlow<String>()
-    val toastMessage = _toastMessage.asSharedFlow()
+    private val _toastEvent = MutableSharedFlow<StudioFeedbackEvent>(extraBufferCapacity = 8)
+    val toastEvent = _toastEvent.asSharedFlow()
 
     init {
         refreshStorageStats()
@@ -46,19 +63,21 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
         }
     }
 
+    fun emitMessage(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            _toastEvent.emit(StudioFeedbackEvent(message, actionLabel, onAction))
+        }
+    }
+
     fun createProject(
         name: String,
         languages: List<ProgrammingLanguage>,
         onCreated: (String) -> Unit
     ) {
         viewModelScope.launch {
-            val cleanName = name.trim()
-            if (cleanName.isBlank()) {
-                _toastMessage.emit("Please enter a project name.")
-                return@launch
-            }
+            val cleanName = name.trim().ifEmpty { "Untitled Project" }
             if (languages.size > ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT) {
-                _toastMessage.emit("Select up to ${ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT} languages per project.")
+                emitMessage("Select up to ${ProgrammingLanguage.MAX_LANGUAGES_PER_PROJECT} languages per project.")
                 return@launch
             }
             val created = container.repository.createProject(cleanName, languages)
@@ -69,16 +88,27 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
 
     fun renameProject(projectId: String, newName: String) {
         viewModelScope.launch {
-            if (newName.isBlank()) return@launch
-            container.repository.renameProject(projectId, newName)
-            _toastMessage.emit("Project renamed to '${newName.trim()}'.")
+            val clean = newName.trim()
+            if (clean.isBlank()) {
+                emitMessage("Project name cannot be empty.")
+                return@launch
+            }
+            runCatching {
+                container.repository.renameProject(projectId, clean)
+            }.onSuccess {
+                emitMessage("Project renamed to '$clean'.")
+            }.onFailure { err ->
+                emitMessage(err.localizedMessage ?: "Rename failed.", "Retry") {
+                    renameProject(projectId, clean)
+                }
+            }
         }
     }
 
     fun updateProjectLanguages(projectId: String, languages: List<ProgrammingLanguage>) {
         viewModelScope.launch {
             container.repository.updateProjectLanguages(projectId, languages)
-            _toastMessage.emit("Updated language configuration.")
+            emitMessage("Updated language configuration.")
         }
     }
 
@@ -87,17 +117,59 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
             val copy = container.repository.duplicateProject(projectId, copyName)
             if (copy != null) {
                 refreshStorageStats()
-                _toastMessage.emit("Duplicated as '${copy.name}'.")
+                emitMessage("Duplicated as '${copy.name}'.")
+            } else {
+                emitMessage("Could not duplicate project.", "Retry") {
+                    duplicateProject(projectId, copyName)
+                }
             }
         }
     }
 
+    /**
+     * Optimistic delete with instant Undo window (5s) and automatic rollback on failure.
+     */
     fun deleteProject(projectId: String) {
-        viewModelScope.launch {
-            container.repository.deleteProject(projectId)
+        scheduleOptimisticDelete(listOf(projectId), "Project removed.")
+    }
+
+    fun deleteProjectsBatch(projectIds: Collection<String>) {
+        val ids = projectIds.distinct()
+        if (ids.isEmpty()) return
+        val msg = if (ids.size == 1) "Project removed." else "${ids.size} projects removed."
+        scheduleOptimisticDelete(ids, msg)
+    }
+
+    private fun scheduleOptimisticDelete(ids: List<String>, message: String) {
+        _pendingDeletedIds.value = _pendingDeletedIds.value + ids
+        val batchKey = ids.sorted().joinToString("|")
+        pendingDeleteJobs[batchKey]?.cancel()
+        val job = viewModelScope.launch {
+            delay(5000L)
+            var failed = 0
+            ids.forEach { id ->
+                runCatching { container.repository.deleteProject(id) }
+                    .onFailure { failed++ }
+            }
+            _pendingDeletedIds.value = _pendingDeletedIds.value - ids.toSet()
+            pendingDeleteJobs.remove(batchKey)
             refreshStorageStats()
-            _toastMessage.emit("Local project deleted.")
+            if (failed > 0) {
+                emitMessage("Failed to delete $failed project(s). Restored in list.")
+            }
         }
+        pendingDeleteJobs[batchKey] = job
+
+        emitMessage(
+            message = message,
+            actionLabel = "Undo",
+            onAction = {
+                pendingDeleteJobs[batchKey]?.cancel()
+                pendingDeleteJobs.remove(batchKey)
+                _pendingDeletedIds.value = _pendingDeletedIds.value - ids.toSet()
+                emitMessage("Restored.")
+            }
+        )
     }
 
     fun importZip(zipUri: Uri, projectName: String, onImported: (String) -> Unit) {
@@ -105,10 +177,12 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
             val result = container.repository.importZipAsNewProject(zipUri, projectName)
             result.onSuccess { project ->
                 refreshStorageStats()
-                _toastMessage.emit("Imported '${project.name}' from ZIP.")
+                emitMessage("Imported '${project.name}' from ZIP.")
                 onImported(project.id)
             }.onFailure { err ->
-                _toastMessage.emit(err.localizedMessage ?: "Failed to import ZIP archive.")
+                emitMessage(err.localizedMessage ?: "Failed to import ZIP archive.", "Retry") {
+                    importZip(zipUri, projectName, onImported)
+                }
             }
         }
     }
@@ -117,10 +191,10 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
         viewModelScope.launch {
             container.repository.exportProjectToZip(projectId, outputUri)
                 .onSuccess { count ->
-                    _toastMessage.emit("Exported $count files to ZIP.")
+                    emitMessage("Exported $count files to ZIP.")
                 }
                 .onFailure { err ->
-                    _toastMessage.emit(err.localizedMessage ?: "Failed to export ZIP.")
+                    emitMessage(err.localizedMessage ?: "Failed to export ZIP.")
                 }
         }
     }
@@ -129,12 +203,13 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
         viewModelScope.launch {
             container.repository.clearAllLocalProjects()
             refreshStorageStats()
-            _toastMessage.emit("All local project data cleared.")
+            emitMessage("All local project data cleared.")
         }
     }
 
-    // Settings updates
+    // Settings & persisted workflow state updates
     fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch { container.settingsStore.updateTheme(mode) }
+    fun setMotionPreference(pref: MotionPreference) = viewModelScope.launch { container.settingsStore.updateMotionPreference(pref) }
     fun setFontSize(sizeSp: Int) = viewModelScope.launch { container.settingsStore.updateFontSize(sizeSp) }
     fun setTabSize(spaces: Int) = viewModelScope.launch { container.settingsStore.updateTabSize(spaces) }
     fun setWordWrap(enabled: Boolean) = viewModelScope.launch { container.settingsStore.updateWordWrap(enabled) }
@@ -144,14 +219,22 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
     fun setDefaultViewport(vp: PreviewViewport) = viewModelScope.launch { container.settingsStore.updateDefaultViewport(vp) }
     fun setPreviewJs(enabled: Boolean) = viewModelScope.launch { container.settingsStore.updatePreviewJs(enabled) }
     fun setConsoleAutoOpen(enabled: Boolean) = viewModelScope.launch { container.settingsStore.updateConsoleAutoOpen(enabled) }
+    fun setProjectsSearch(query: String) = viewModelScope.launch { container.settingsStore.updateProjectsSearch(query) }
+    fun setProjectsFilterLang(langId: String?) = viewModelScope.launch { container.settingsStore.updateProjectsFilterLang(langId) }
+    fun setLastEditorTab(tabName: String) = viewModelScope.launch { container.settingsStore.updateLastEditorTab(tabName) }
+    fun setExplorerPinnedOpen(pinned: Boolean) = viewModelScope.launch { container.settingsStore.updateExplorerPinnedOpen(pinned) }
+    fun recordRecentCommand(commandId: String) = viewModelScope.launch { container.settingsStore.recordRecentCommand(commandId) }
+
     fun setExecutionApiUrl(url: String) = viewModelScope.launch {
         container.settingsStore.updateExecutionApiUrl(url)
-        _toastMessage.emit("Execution runtime URL saved.")
+        emitMessage("Execution runtime URL saved.")
     }
+
     fun setApkBuildServerUrl(url: String) = viewModelScope.launch {
         container.settingsStore.updateApkBuildServerUrl(url)
-        _toastMessage.emit("APK build server URL saved.")
+        emitMessage("APK build server URL saved.")
     }
+
     fun setDefaultPackagePrefix(prefix: String) = viewModelScope.launch {
         container.settingsStore.updateDefaultPackagePrefix(prefix)
     }

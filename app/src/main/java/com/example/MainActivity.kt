@@ -33,7 +33,10 @@ class MainActivity : ComponentActivity() {
             )
             val settings by mainViewModel.settings.collectAsStateWithLifecycle()
 
-            NexaOmniTheme(themeMode = settings.themeMode) {
+            NexaOmniTheme(
+                themeMode = settings.themeMode,
+                motionPreference = settings.motionPreference
+            ) {
                 NexaStudioApp(
                     container = container,
                     mainViewModel = mainViewModel

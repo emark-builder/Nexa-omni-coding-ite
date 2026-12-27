@@ -108,6 +108,9 @@ class EditorViewModel(
     private val _previewTrigger = MutableStateFlow(0)
     val previewTrigger: StateFlow<Int> = _previewTrigger.asStateFlow()
 
+    private val _lastActivity = MutableStateFlow("Ready")
+    val lastActivity: StateFlow<String> = _lastActivity.asStateFlow()
+
     private var autoSaveJob: Job? = null
     private var sensorJob: Job? = null
     private var materializeJob: Job? = null
@@ -424,20 +427,33 @@ class EditorViewModel(
         saveFileImmediately(id)
     }
 
-    fun formatActiveFile(tabSize: Int) {
+    fun computeFormattedPreview(tabSize: Int): Pair<String, String> {
         val id = _activeFileId.value
+        val before = getActiveBuffer()
         val lang = _sensorReport.value.effectiveLanguage
             ?: nodes.value.firstOrNull { it.id == id }?.let { ProgrammingLanguage.fromFileName(it.name) }
-        val formatted = CodeFormatter.format(getActiveBuffer(), lang, tabSize)
+        val after = CodeFormatter.format(before, lang, tabSize)
+        return before to after
+    }
+
+    fun applyFormattedCode(formatted: String) {
+        val id = _activeFileId.value
         if (id == null) {
             onEditorTextChanged(formatted, autoSaveEnabled = true)
-            viewModelScope.launch { _messages.emit("Formatted code.") }
+            _lastActivity.value = "Formatted buffer"
+            viewModelScope.launch { _messages.emit("Formatted code — tap Undo to revert.") }
         } else {
             val nodeName = nodes.value.firstOrNull { it.id == id }?.name ?: "file"
             onBufferChanged(id, formatted, autoSaveEnabled = true)
             saveFileImmediately(id)
-            viewModelScope.launch { _messages.emit("Formatted $nodeName.") }
+            _lastActivity.value = "Formatted $nodeName"
+            viewModelScope.launch { _messages.emit("Formatted $nodeName — tap Undo to revert.") }
         }
+    }
+
+    fun formatActiveFile(tabSize: Int) {
+        val (_, formatted) = computeFormattedPreview(tabSize)
+        applyFormattedCode(formatted)
     }
 
     fun replaceNext(query: String, replacement: String, caseSensitive: Boolean): Boolean {

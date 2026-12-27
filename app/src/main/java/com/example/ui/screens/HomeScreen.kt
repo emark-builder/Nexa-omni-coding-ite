@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +34,8 @@ import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Settings
@@ -36,6 +43,7 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +52,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,14 +71,18 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.ProjectEntity
 import com.example.data.model.StorageStats
+import com.example.ui.components.CommandPaletteTrigger
 import com.example.ui.components.EmptyWorkspaceCard
 import com.example.ui.components.LanguageBadge
 import com.example.ui.components.NexaLogoMark
 import com.example.ui.components.OnlineStatusPill
 import com.example.ui.components.StorageMeterCard
+import com.example.ui.components.formatBytes
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.NexaCyan
 import com.example.ui.theme.NexaIndigo
+import com.example.ui.theme.NexaMotion
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,16 +97,11 @@ fun HomeScreen(
     onOpenApkBuilder: () -> Unit,
     onOpenGitHub: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenCommandPalette: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val features = listOf(
-        StudioFeature("8 Languages", "Auto-detect or pick up to 3", Icons.Outlined.Code, NexaCyan),
-        StudioFeature("Offline Storage", "Private device file tree", Icons.Outlined.CloudOff, Color(0xFF10B981)),
-        StudioFeature("Live Preview", "Sandboxed WebView runtime", Icons.Outlined.PlayCircleOutline, Color(0xFFF59E0B)),
-        StudioFeature("AI Code Review", "Online diagnostics & fixes", Icons.Outlined.AutoAwesome, NexaIndigo),
-        StudioFeature("APK Builder", "Gradle/Actions & remote builds", Icons.Outlined.Android, Color(0xFF34D399)),
-        StudioFeature("GitHub Sync", "Optional PAT repo import/push", Icons.Outlined.Sync, Color(0xFFA78BFA))
-    )
+    var storageExpanded by remember { mutableStateOf(false) }
+    val reducedMotion = LocalReducedMotion.current
 
     Box(
         modifier = modifier
@@ -101,11 +112,11 @@ fun HomeScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 840.dp),
+                .widthIn(max = 920.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Branded Header Bar
+            // Branded Header Bar with Command Palette trigger
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -132,7 +143,11 @@ fun HomeScreen(
                             )
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        CommandPaletteTrigger(onClick = onOpenCommandPalette, compact = true)
                         OnlineStatusPill(isOnline = isOnline)
                         IconButton(
                             onClick = onOpenSettings,
@@ -341,79 +356,54 @@ fun HomeScreen(
                 }
             }
 
-            // Local Storage Overview
+            // Restrained quick-access studio tools row
             item {
-                StorageMeterCard(stats = storageStats)
-            }
-
-            // Features Grid
-            item {
-                Text(
-                    text = "Studio Capabilities",
-                    style = MaterialTheme.typography.titleLarge
-                )
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    features.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        onClick = onOpenApkBuilder,
+                        modifier = Modifier.weight(1f).testTag("home_open_apk_builder_card")
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            pair.forEach { feature ->
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable {
-                                            when (feature.title) {
-                                                "APK Builder" -> onOpenApkBuilder()
-                                                "GitHub Sync" -> onOpenGitHub()
-                                                "Offline Storage" -> onOpenSettings()
-                                                else -> onOpenProjects()
-                                            }
-                                        }
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = feature.accent.copy(alpha = 0.14f),
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = feature.icon,
-                                                    contentDescription = null,
-                                                    tint = feature.accent,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = feature.title,
-                                            style = MaterialTheme.typography.titleSmall
-                                        )
-                                        Text(
-                                            text = feature.subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
+                            Icon(Icons.Outlined.Android, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(20.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("APK Builder", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                                Text("Package & export", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                             }
-                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        onClick = onOpenGitHub,
+                        modifier = Modifier.weight(1f).testTag("home_open_github_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Sync, contentDescription = null, tint = Color(0xFFA78BFA), modifier = Modifier.size(20.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("GitHub Sync", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                                Text("Import & push", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
                         }
                     }
                 }
             }
 
-            // Storage transparency notice
+            // Calm collapsible Storage & Privacy panel
             item {
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -421,22 +411,61 @@ fun HomeScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Storage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Projects are saved privately inside the app's local Android storage so you can edit offline without permissions. Use ZIP Export inside Projects to copy source code to shared folders.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { storageExpanded = !storageExpanded }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Storage,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text("Device Storage & Privacy", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "${storageStats.projectCount} projects • ${formatBytes(storageStats.totalProjectsBytes)} used locally",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (storageExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (storageExpanded) "Hide storage details" else "Show storage details",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = storageExpanded,
+                            enter = if (reducedMotion) fadeIn(NexaMotion.microTween(true))
+                            else fadeIn(NexaMotion.microTween(false)) + expandVertically(NexaMotion.microSpring(false)),
+                            exit = if (reducedMotion) fadeOut(NexaMotion.microTween(true))
+                            else fadeOut(NexaMotion.microTween(false)) + shrinkVertically(NexaMotion.microSpring(false))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                StorageMeterCard(stats = storageStats)
+                                Text(
+                                    text = "Projects are saved privately inside the app's local Android storage so you can edit offline without permissions. Use ZIP Export inside Projects to copy source code to shared folders.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }

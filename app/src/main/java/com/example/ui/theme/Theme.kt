@@ -90,6 +90,7 @@ enum class AppThemeMode(val label: String) {
 @Composable
 fun NexaOmniTheme(
     themeMode: AppThemeMode = AppThemeMode.DARK,
+    motionPreference: MotionPreference = MotionPreference.SYSTEM,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
@@ -97,12 +98,14 @@ fun NexaOmniTheme(
         AppThemeMode.LIGHT -> false
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
+    val reduceMotion = rememberShouldReduceMotion(motionPreference)
     val colorScheme = if (isDark) DarkColorScheme else LightColorScheme
     val syntaxColors = if (isDark) DarkSyntaxColors else LightSyntaxColors
 
     CompositionLocalProvider(
         LocalSyntaxColors provides syntaxColors,
-        LocalIsDarkStudio provides isDark
+        LocalIsDarkStudio provides isDark,
+        LocalReducedMotion provides reduceMotion
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

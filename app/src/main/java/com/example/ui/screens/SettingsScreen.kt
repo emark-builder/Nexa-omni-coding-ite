@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +25,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Security
@@ -50,12 +58,16 @@ import com.example.ui.components.DeleteConfirmDialog
 import com.example.ui.components.NexaLogoMark
 import com.example.ui.components.StorageMeterCard
 import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.LocalReducedMotion
+import com.example.ui.theme.MotionPreference
+import com.example.ui.theme.NexaMotion
 
 @Composable
 fun SettingsScreen(
     settings: StudioSettings,
     storageStats: StorageStats,
     onSetTheme: (AppThemeMode) -> Unit,
+    onSetMotion: (MotionPreference) -> Unit,
     onSetFontSize: (Int) -> Unit,
     onSetTabSize: (Int) -> Unit,
     onSetWordWrap: (Boolean) -> Unit,
@@ -85,22 +97,23 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .widthIn(max = 800.dp),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
                 Column {
                     Text("Settings", style = MaterialTheme.typography.headlineMedium)
                     Text(
-                        text = "Customize your coding studio, storage, and build servers",
+                        text = "Customize appearance, motion, editor behavior, and optional servers",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Theme
+            // Theme & Motion
             item {
-                SettingsSectionCard(title = "Appearance") {
+                SettingsSectionCard(title = "Appearance & Motion") {
+                    Text("Theme", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AppThemeMode.entries.forEach { mode ->
                             FilterChip(
@@ -108,6 +121,23 @@ fun SettingsScreen(
                                 onClick = { onSetTheme(mode) },
                                 label = { Text(mode.label) },
                                 modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("Animations & Motion", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "System honors your Android reduced-motion setting automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MotionPreference.entries.forEach { pref ->
+                            FilterChip(
+                                selected = settings.motionPreference == pref,
+                                onClick = { onSetMotion(pref) },
+                                label = { Text(pref.label) },
+                                modifier = Modifier.testTag("motion_chip_${pref.name.lowercase()}")
                             )
                         }
                     }
@@ -156,9 +186,18 @@ fun SettingsScreen(
                 }
             }
 
-            // External runtimes & APK build server
+            // Local device storage summary
             item {
-                SettingsSectionCard(title = "Runtime & APK Builder Servers") {
+                StorageMeterCard(stats = storageStats)
+            }
+
+            // Collapsible advanced servers
+            item {
+                CollapsibleSettingsCard(
+                    title = "Advanced: Runtime & APK Build Servers",
+                    subtitle = "Optional endpoints for Python/Java/C++/PHP/C# execution and remote Gradle builds",
+                    initiallyExpanded = false
+                ) {
                     Text(
                         text = "Python, Java, C++, PHP, and C# require an external Piston-compatible execution endpoint. Genuine APK compilation on a remote server uses your configured Gradle build URL.",
                         style = MaterialTheme.typography.bodySmall,
@@ -193,13 +232,13 @@ fun SettingsScreen(
                 }
             }
 
-            // Local device storage
+            // Collapsible storage privacy & destructive reset
             item {
-                StorageMeterCard(stats = storageStats)
-            }
-
-            item {
-                SettingsSectionCard(title = "Storage Privacy & Reset") {
+                CollapsibleSettingsCard(
+                    title = "Storage Privacy & Danger Zone",
+                    subtitle = "Offline privacy details and irreversible reset controls",
+                    initiallyExpanded = false
+                ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top
@@ -283,6 +322,64 @@ private fun SettingsSectionCard(
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             content()
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSettingsCard(
+    title: String,
+    subtitle: String,
+    initiallyExpanded: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val reducedMotion = LocalReducedMotion.current
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = if (reducedMotion) fadeIn(NexaMotion.microTween(true))
+                else fadeIn(NexaMotion.microTween(false)) + expandVertically(NexaMotion.microSpring(false)),
+                exit = if (reducedMotion) fadeOut(NexaMotion.microTween(true))
+                else fadeOut(NexaMotion.microTween(false)) + shrinkVertically(NexaMotion.microSpring(false))
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    content()
+                }
+            }
         }
     }
 }
