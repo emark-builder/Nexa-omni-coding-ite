@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -41,7 +42,14 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
         if (hidden.isEmpty()) all else all.filterNot { it.id in hidden }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _settingsLoaded = MutableStateFlow(false)
+    val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
+
+    private val _forceShowIntro = MutableStateFlow(false)
+    val forceShowIntro: StateFlow<Boolean> = _forceShowIntro.asStateFlow()
+
     val settings: StateFlow<StudioSettings> = container.settingsStore.settingsFlow
+        .onEach { _settingsLoaded.value = true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioSettings())
 
     val isOnline: StateFlow<Boolean> = container.networkMonitor.isOnline
@@ -55,6 +63,15 @@ class MainViewModel(private val container: StudioContainer) : ViewModel() {
 
     init {
         refreshStorageStats()
+    }
+
+    fun markIntroSeen() {
+        _forceShowIntro.value = false
+        viewModelScope.launch { container.settingsStore.updateHasSeenIntro(true) }
+    }
+
+    fun replayIntro() {
+        _forceShowIntro.value = true
     }
 
     fun refreshStorageStats() {

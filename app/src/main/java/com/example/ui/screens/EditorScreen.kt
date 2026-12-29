@@ -3,7 +3,12 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -63,6 +69,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,7 +111,9 @@ import com.example.ui.components.LivePreviewPane
 import com.example.ui.components.OnlineStatusPill
 import com.example.ui.components.TextPromptDialog
 import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.LocalSyntaxColors
+import com.example.ui.theme.NexaMotion
 import com.example.ui.viewmodel.EditorViewModel
 import kotlinx.coroutines.launch
 
@@ -148,6 +157,16 @@ fun EditorScreen(
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val reducedMotion = LocalReducedMotion.current
+
+    // Hoisted UI state preserved across tab switches and compact/split-pane resizes
+    val editorVScroll = rememberScrollState()
+    val editorHScroll = rememberScrollState()
+    val openTabsHScroll = rememberScrollState()
+    val langBarHScroll = rememberScrollState()
+    val accessoryHScroll = rememberScrollState()
+    val sensorListState = rememberLazyListState()
+    val tfvMap = remember { mutableStateMapOf<String, TextFieldValue>() }
 
     val initialTab = remember(settings.lastEditorTabName) {
         runCatching { EditorTab.valueOf(settings.lastEditorTabName) }.getOrDefault(EditorTab.CODE)
@@ -330,7 +349,7 @@ fun EditorScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .horizontalScroll(rememberScrollState())
+                            .horizontalScroll(openTabsHScroll)
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -372,7 +391,7 @@ fun EditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalScroll(langBarHScroll)
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -465,9 +484,15 @@ fun EditorScreen(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val activeKey = activeNode?.id ?: "scratch"
                     SyntaxCodeEditorArea(
-                        fileId = activeNode?.id ?: "scratch",
+                        fileId = activeKey,
                         content = activeBuffer,
+                        savedTfv = tfvMap[activeKey],
+                        onTfvChanged = { nextTfv -> tfvMap[activeKey] = nextTfv },
+                        vScroll = editorVScroll,
+                        hScroll = editorHScroll,
+                        accessoryHScroll = accessoryHScroll,
                         language = activeLang,
                         settings = settings,
                         sensorReport = sensorReport,
@@ -544,6 +569,7 @@ fun EditorScreen(
                     activeFileName = activeNode?.name,
                     onSelectLanguage = viewModel::switchLanguage,
                     onRescan = viewModel::rescanSensor,
+                    listState = sensorListState,
                     modifier = mod
                 )
                 EditorTab.PREVIEW -> LivePreviewPane(
@@ -750,7 +776,23 @@ fun EditorScreen(
                                     )
                                 }
                             }
-                            supportingPaneContent(sidePaneTab, Modifier.weight(1f).fillMaxWidth())
+                            AnimatedContent(
+                                targetState = sidePaneTab,
+                                transitionSpec = {
+                                    if (reducedMotion ||
+                                        initialState == EditorTab.PREVIEW ||
+                                        targetState == EditorTab.PREVIEW
+                                    ) {
+                                        EnterTransition.None togetherWith ExitTransition.None
+                                    } else {
+                                        NexaMotion.tabTransition<EditorTab>(false)(this)
+                                    }
+                                },
+                                label = "editor_side_tab_transition",
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            ) { tab ->
+                                supportingPaneContent(tab, Modifier.fillMaxSize())
+                            }
                         }
                     }
                 } else if (isSplitLayout && isPreviewFullscreen) {
@@ -784,7 +826,23 @@ fun EditorScreen(
                             }
                         }
                     }
-                    supportingPaneContent(activeTab, Modifier.weight(1f).fillMaxWidth())
+                    AnimatedContent(
+                        targetState = activeTab,
+                        transitionSpec = {
+                            if (reducedMotion ||
+                                initialState == EditorTab.PREVIEW ||
+                                targetState == EditorTab.PREVIEW
+                            ) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                NexaMotion.tabTransition<EditorTab>(false)(this)
+                            }
+                        },
+                        label = "editor_compact_tab_transition",
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) { tab ->
+                        supportingPaneContent(tab, Modifier.fillMaxSize())
+                    }
                 }
             }
         }
@@ -886,6 +944,11 @@ private fun editorTabIcon(tab: EditorTab) = when (tab) {
 private fun SyntaxCodeEditorArea(
     fileId: String,
     content: String,
+    savedTfv: TextFieldValue?,
+    onTfvChanged: (TextFieldValue) -> Unit,
+    vScroll: ScrollState,
+    hScroll: ScrollState,
+    accessoryHScroll: ScrollState,
     language: ProgrammingLanguage?,
     settings: StudioSettings,
     sensorReport: CodeSensorReport,
@@ -899,19 +962,26 @@ private fun SyntaxCodeEditorArea(
     modifier: Modifier = Modifier
 ) {
     val syntaxColors = LocalSyntaxColors.current
-    var tfv by remember(fileId) {
-        mutableStateOf(TextFieldValue(text = content, selection = TextRange(content.length)))
-    }
-
-    LaunchedEffect(content) {
-        if (content != tfv.text) {
-            val safeCursor = tfv.selection.end.coerceIn(0, content.length)
-            tfv = TextFieldValue(text = content, selection = TextRange(safeCursor))
+    val tfv = remember(savedTfv, fileId, content) {
+        if (savedTfv != null && savedTfv.text == content) {
+            savedTfv
+        } else if (savedTfv != null) {
+            val safeStart = savedTfv.selection.start.coerceIn(0, content.length)
+            val safeEnd = savedTfv.selection.end.coerceIn(0, content.length)
+            TextFieldValue(text = content, selection = TextRange(safeStart, safeEnd))
+        } else {
+            TextFieldValue(text = content, selection = TextRange(content.length))
         }
     }
 
-    val vScroll = rememberScrollState()
-    val hScroll = rememberScrollState()
+    LaunchedEffect(fileId, content) {
+        if (savedTfv == null || savedTfv.text != content) {
+            val safeStart = (savedTfv?.selection?.start ?: content.length).coerceIn(0, content.length)
+            val safeEnd = (savedTfv?.selection?.end ?: content.length).coerceIn(0, content.length)
+            onTfvChanged(TextFieldValue(text = content, selection = TextRange(safeStart, safeEnd)))
+        }
+    }
+
     val lineCount = remember(tfv.text) { tfv.text.count { it == '\n' } + 1 }
     val fontSize = settings.editorFontSizeSp.sp
     val lineHeight = (settings.editorFontSizeSp * 1.48f).sp
@@ -926,7 +996,7 @@ private fun SyntaxCodeEditorArea(
         val maxPos = maxOf(start, end)
         val newText = tfv.text.replaceRange(minPos, maxPos, snippet)
         val newCursor = minPos + snippet.length
-        tfv = TextFieldValue(newText, TextRange(newCursor))
+        onTfvChanged(TextFieldValue(newText, TextRange(newCursor)))
         onTextChanged(newText)
     }
 
@@ -987,10 +1057,10 @@ private fun SyntaxCodeEditorArea(
                         val before = next.text.substring(0, pos - 1)
                         val indent = CodeFormatter.computeNextLineIndent(before, language, settings.tabSize)
                         val withIndent = next.text.substring(0, pos) + indent + next.text.substring(pos)
-                        tfv = TextFieldValue(withIndent, TextRange(pos + indent.length))
+                        onTfvChanged(TextFieldValue(withIndent, TextRange(pos + indent.length)))
                         onTextChanged(withIndent)
                     } else {
-                        tfv = next
+                        onTfvChanged(next)
                         onTextChanged(next.text)
                     }
                 },
@@ -1022,7 +1092,7 @@ private fun SyntaxCodeEditorArea(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                    .horizontalScroll(accessoryHScroll)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)

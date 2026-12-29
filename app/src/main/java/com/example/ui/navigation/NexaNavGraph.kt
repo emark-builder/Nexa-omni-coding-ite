@@ -16,10 +16,12 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Brightness6
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Sync
@@ -70,6 +72,8 @@ import com.example.ui.components.CommandAction
 import com.example.ui.components.CommandPaletteDialog
 import com.example.ui.components.CreateProjectDialog
 import com.example.ui.components.NexaLogoMark
+import com.example.ui.components.ReleaseApkSheet
+import com.example.ui.components.StudioIntroOverlay
 import com.example.ui.screens.ApkBuilderScreen
 import com.example.ui.screens.EditorScreen
 import com.example.ui.screens.GitHubScreen
@@ -124,6 +128,8 @@ fun NexaStudioApp(
 
     val projects by mainViewModel.projects.collectAsStateWithLifecycle()
     val settings by mainViewModel.settings.collectAsStateWithLifecycle()
+    val settingsLoaded by mainViewModel.settingsLoaded.collectAsStateWithLifecycle()
+    val forceShowIntro by mainViewModel.forceShowIntro.collectAsStateWithLifecycle()
     val isOnline by mainViewModel.isOnline.collectAsStateWithLifecycle()
     val storageStats by mainViewModel.storageStats.collectAsStateWithLifecycle()
     val reducedMotion = LocalReducedMotion.current
@@ -132,7 +138,9 @@ fun NexaStudioApp(
     val scope = rememberCoroutineScope()
     var showCreateProjectDialog by remember { mutableStateOf(false) }
     var commandPaletteVisible by remember { mutableStateOf(false) }
+    var releaseSheetVisible by remember { mutableStateOf(false) }
     var paletteExtraCommands by remember { mutableStateOf<List<CommandAction>>(emptyList()) }
+    val showIntro = forceShowIntro || (settingsLoaded && !settings.hasSeenIntro)
 
     val showFeedback: (String, String?, (() -> Unit)?) -> Unit = { msg, actionLabel, onAction ->
         scope.launch {
@@ -183,8 +191,10 @@ fun NexaStudioApp(
             add(CommandAction("nav_home", "Go to Home", "Studio overview", "Navigate", Icons.Outlined.Home) { navigateTop(NexaRoutes.HOME) })
             add(CommandAction("nav_projects", "Go to Projects", "${projects.size} saved locally", "Navigate", Icons.Outlined.FolderOpen) { navigateTop(NexaRoutes.PROJECTS) })
             add(CommandAction("nav_apk", "Go to APK Builder", "Export Gradle/Actions APK project", "Navigate", Icons.Outlined.Android) { navigateTop(NexaRoutes.APK_BUILDER) })
+            add(CommandAction("nav_release_sheet", "Release / GitHub APK", "Signing secrets, checksums & release commands", "Release", Icons.Outlined.RocketLaunch) { releaseSheetVisible = true })
             add(CommandAction("nav_github", "Go to GitHub Sync", "Import or push repositories", "Navigate", Icons.Outlined.Sync) { navigateTop(NexaRoutes.GITHUB) })
             add(CommandAction("nav_settings", "Go to Settings", "Editor, motion, theme & servers", "Navigate", Icons.Outlined.Settings) { navigateTop(NexaRoutes.SETTINGS) })
+            add(CommandAction("pref_replay_intro", "Replay Visual Intro", "Show first-launch intro overlay again", "Pref", Icons.Outlined.AutoAwesome) { mainViewModel.replayIntro() })
             add(CommandAction("pref_theme_cycle", "Cycle Theme", "Currently: ${settings.themeMode.label}", "Pref", Icons.Outlined.Brightness6) {
                 val modes = AppThemeMode.entries
                 val next = modes[(modes.indexOf(settings.themeMode) + 1) % modes.size]
@@ -366,7 +376,8 @@ fun NexaStudioApp(
                             )
                             ApkBuilderScreen(
                                 viewModel = apkVm,
-                                isOnline = isOnline
+                                isOnline = isOnline,
+                                onOpenReleaseSheet = { releaseSheetVisible = true }
                             )
                         }
 
@@ -403,7 +414,9 @@ fun NexaStudioApp(
                                 onSetConsoleAutoOpen = mainViewModel::setConsoleAutoOpen,
                                 onSetExecutionUrl = mainViewModel::setExecutionApiUrl,
                                 onSetApkServerUrl = mainViewModel::setApkBuildServerUrl,
-                                onClearAllData = mainViewModel::clearAllLocalData
+                                onClearAllData = mainViewModel::clearAllLocalData,
+                                onReplayIntro = mainViewModel::replayIntro,
+                                onOpenReleaseSheet = { releaseSheetVisible = true }
                             )
                         }
 
@@ -447,6 +460,13 @@ fun NexaStudioApp(
         )
     }
 
+    if (releaseSheetVisible) {
+        ReleaseApkSheet(
+            onDismiss = { releaseSheetVisible = false },
+            onCopiedMessage = { msg -> showFeedback(msg, null, null) }
+        )
+    }
+
     if (showCreateProjectDialog) {
         CreateProjectDialog(
             onDismiss = { showCreateProjectDialog = false },
@@ -458,4 +478,14 @@ fun NexaStudioApp(
             }
         )
     }
+
+    // Non-blocking first-run visual intro overlay (remembered locally, instant Skip)
+    StudioIntroOverlay(
+        visible = showIntro,
+        onSkip = { mainViewModel.markIntroSeen() },
+        onStartCoding = {
+            mainViewModel.markIntroSeen()
+            openQuickCode()
+        }
+    )
 }

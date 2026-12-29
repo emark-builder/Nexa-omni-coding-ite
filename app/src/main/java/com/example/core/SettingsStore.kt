@@ -40,7 +40,8 @@ data class StudioSettings(
     val lastProjectsFilterLangId: String? = null,
     val lastEditorTabName: String = "CODE",
     val explorerPinnedOpen: Boolean = true,
-    val recentCommandIds: List<String> = emptyList()
+    val recentCommandIds: List<String> = emptyList(),
+    val hasSeenIntro: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -76,7 +77,8 @@ class SettingsStore(private val context: Context) {
                 .split(",")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-                .take(8)
+                .take(8),
+            hasSeenIntro = prefs[KEY_HAS_SEEN_INTRO] ?: false
         )
     }
 
@@ -162,6 +164,10 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    suspend fun updateHasSeenIntro(seen: Boolean) {
+        dataStore.edit { it[KEY_HAS_SEEN_INTRO] = seen }
+    }
+
     companion object {
         private val KEY_THEME = stringPreferencesKey("theme_mode")
         private val KEY_MOTION = stringPreferencesKey("motion_preference")
@@ -182,5 +188,6 @@ class SettingsStore(private val context: Context) {
         private val KEY_LAST_EDITOR_TAB = stringPreferencesKey("last_editor_tab")
         private val KEY_EXPLORER_PINNED = booleanPreferencesKey("explorer_pinned_open")
         private val KEY_RECENT_COMMANDS = stringPreferencesKey("recent_command_ids")
+        private val KEY_HAS_SEEN_INTRO = booleanPreferencesKey("has_seen_intro")
     }
 }

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,6 +81,7 @@ import com.example.ui.viewmodel.ApkBuilderViewModel
 fun ApkBuilderScreen(
     viewModel: ApkBuilderViewModel,
     isOnline: Boolean,
+    onOpenReleaseSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -176,6 +178,15 @@ fun ApkBuilderScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = onOpenReleaseSheet,
+                                modifier = Modifier.testTag("apk_open_release_sheet_button")
+                            ) {
+                                Icon(Icons.Outlined.RocketLaunch, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Release / GitHub APK Guide")
+                            }
                         }
                     }
                 }

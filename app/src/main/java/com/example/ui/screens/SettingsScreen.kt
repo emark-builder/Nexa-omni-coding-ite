@@ -27,7 +27,9 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Button
@@ -80,6 +82,8 @@ fun SettingsScreen(
     onSetExecutionUrl: (String) -> Unit,
     onSetApkServerUrl: (String) -> Unit,
     onClearAllData: () -> Unit,
+    onReplayIntro: () -> Unit = {},
+    onOpenReleaseSheet: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var execUrlInput by remember(settings.executionApiUrl) { mutableStateOf(settings.executionApiUrl) }
@@ -282,6 +286,28 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onReplayIntro,
+                            modifier = Modifier.weight(1f).testTag("settings_replay_intro_button")
+                        ) {
+                            Icon(Icons.Outlined.PlayCircleOutline, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Replay Intro", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenReleaseSheet,
+                            modifier = Modifier.weight(1f).testTag("settings_release_sheet_button")
+                        ) {
+                            Icon(Icons.Outlined.RocketLaunch, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("GitHub APK", maxLines = 1)
                         }
                     }
                 }
